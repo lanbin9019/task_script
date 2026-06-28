@@ -1,0 +1,9 @@
+FROM python:3.11-slim
+WORKDIR /app
+
+RUN pip install --no-cache-dir flask
+
+COPY deploy/mock_backend.py .
+
+EXPOSE 8080
+ENTRYPOINT ["python", "mock_backend.py"]

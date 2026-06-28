@@ -1,0 +1,264 @@
+syntax = "proto3";
+package gateway;
+option go_package = "gateway/internal/proto/gatewaypb";
+
+// Lock Manager Service - Python serves, Go calls
+service LockManager {
+  rpc Acquire(LockRequest) returns (LockResponse);
+  rpc Release(ReleaseRequest) returns (ReleaseResponse);
+  rpc Renew(RenewRequest) returns (RenewResponse);
+}
+
+// Exception Repository Service - Python serves, Go calls
+service ExceptionRepository {
+  rpc ReportException(ExceptionReport) returns (ExceptionAck);
+  rpc GetRollbackPlan(RollbackRequest) returns (RollbackPlan);
+  rpc RecordCallChain(CallChainEvent) returns (CallChainAck);
+}
+
+// Gateway Control Service - Python serves, Go calls
+service GatewayControl {
+  rpc RegisterNode(NodeInfo) returns (RegisterAck);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc GetClusterState(ClusterStateRequest) returns (ClusterState);
+}
+
+// Rate Limit Sync Service - Go<->Go peer sync
+service RateLimitSync {
+  rpc SyncCounters(CRDTCounterSet) returns (SyncAck);
+  rpc GossipState(GossipMessage) returns (GossipAck);
+}
+
+// Transaction Coordinator - Go serves, Python calls for rollback
+service TransactionCoordinator {
+  rpc GetActiveTransactions(ActiveTxnRequest) returns (ActiveTxnList);
+  rpc ForceRollback(RollbackCommand) returns (RollbackResult);
+  rpc ReplayWAL(WALReplayRequest) returns (WALReplayStatus);
+}
+
+// ============ Lock Manager Messages ============
+
+message LockRequest {
+  string resource_id = 1;
+  string requester_id = 2;
+  int64 timeout_ms = 3;
+  uint64 expected_fence_token = 4;
+}
+
+message LockResponse {
+  bool granted = 1;
+  uint64 fence_token = 2;
+  int64 lease_duration_ms = 3;
+  string lock_holder = 4;
+  int32 queue_position = 5;
+}
+
+message ReleaseRequest {
+  string resource_id = 1;
+  string requester_id = 2;
+  uint64 fence_token = 3;
+}
+
+message ReleaseResponse {
+  bool success = 1;
+  string next_holder = 2;
+}
+
+message RenewRequest {
+  string resource_id = 1;
+  string requester_id = 2;
+  uint64 fence_token = 3;
+  int64 extend_ms = 4;
+}
+
+message RenewResponse {
+  bool success = 1;
+  int64 new_lease_ms = 2;
+}
+
+// ============ Exception Repository Messages ============
+
+message ExceptionReport {
+  string transaction_id = 1;
+  string node_id = 2;
+  string service_path = 3;
+  string error_type = 4;
+  string error_detail = 5;
+  repeated CallChainEntry call_chain = 6;
+  int64 timestamp_ns = 7;
+}
+
+message CallChainEntry {
+  string service_id = 1;
+  string operation = 2;
+  int64 start_time_ns = 3;
+  int64 end_time_ns = 4;
+  string status = 5;
+  repeated string dependencies = 6;
+}
+
+message ExceptionAck {
+  bool received = 1;
+  string rollback_id = 2;
+}
+
+message RollbackRequest {
+  string transaction_id = 1;
+}
+
+message RollbackPlan {
+  string transaction_id = 1;
+  repeated RollbackStep steps = 2;
+}
+
+message RollbackStep {
+  int32 order = 1;
+  string service_id = 2;
+  string compensating_action = 3;
+  bytes payload = 4;
+}
+
+message CallChainEvent {
+  string transaction_id = 1;
+  CallChainEntry entry = 2;
+}
+
+message CallChainAck {
+  bool recorded = 1;
+}
+
+// ============ Gateway Control Messages ============
+
+message NodeInfo {
+  string node_id = 1;
+  string address = 2;
+  int32 grpc_port = 3;
+  int32 http_port = 4;
+  uint64 generation = 5;
+}
+
+message RegisterAck {
+  bool accepted = 1;
+  repeated NodeInfo cluster_nodes = 2;
+}
+
+message HeartbeatRequest {
+  string node_id = 1;
+  uint64 generation = 2;
+  int64 timestamp_ns = 3;
+  map<string, int64> load_metrics = 4;
+}
+
+message HeartbeatResponse {
+  bool acknowledged = 1;
+  string leader_id = 2;
+}
+
+message ClusterStateRequest {
+  string requester_id = 1;
+}
+
+message ClusterState {
+  repeated NodeStatus nodes = 1;
+  string leader_id = 2;
+  uint64 cluster_generation = 3;
+}
+
+message NodeStatus {
+  string node_id = 1;
+  enum Status {
+    ALIVE = 0;
+    SUSPECT = 1;
+    DEAD = 2;
+  }
+  Status status = 2;
+  int64 last_seen_ns = 3;
+  uint64 generation = 4;
+}
+
+// ============ Rate Limit Sync Messages ============
+
+message CRDTCounterSet {
+  string node_id = 1;
+  map<string, GCounter> inbound_counters = 2;
+  map<string, GCounter> outbound_counters = 3;
+  uint64 vector_clock = 4;
+}
+
+message GCounter {
+  map<string, int64> counts = 1;
+}
+
+message SyncAck {
+  bool success = 1;
+  uint64 remote_vector_clock = 2;
+}
+
+message GossipMessage {
+  string sender_id = 1;
+  repeated NodeState nodes = 2;
+  uint64 generation = 3;
+}
+
+message NodeState {
+  string node_id = 1;
+  enum Status {
+    ALIVE = 0;
+    SUSPECT = 1;
+    DEAD = 2;
+  }
+  Status status = 2;
+  uint64 heartbeat_seq = 3;
+  int64 last_seen_ns = 4;
+}
+
+message GossipAck {
+  bool success = 1;
+  repeated NodeState nodes = 2;
+}
+
+// ============ Transaction Coordinator Messages ============
+
+message ActiveTxnRequest {
+  string node_id = 1;
+}
+
+message ActiveTxnList {
+  repeated TransactionInfo transactions = 1;
+}
+
+message TransactionInfo {
+  string transaction_id = 1;
+  enum State {
+    ACTIVE = 0;
+    COMMITTING = 1;
+    ROLLING_BACK = 2;
+    COMPLETED = 3;
+  }
+  State state = 2;
+  int64 start_time_ns = 3;
+  repeated string service_path = 4;
+  uint64 fence_token = 5;
+}
+
+message RollbackCommand {
+  string transaction_id = 1;
+  RollbackPlan plan = 2;
+}
+
+message RollbackResult {
+  bool success = 1;
+  string error_detail = 2;
+  int32 steps_completed = 3;
+}
+
+message WALReplayRequest {
+  string node_id = 1;
+  uint64 from_sequence = 2;
+}
+
+message WALReplayStatus {
+  bool success = 1;
+  uint64 last_sequence = 2;
+  int32 entries_replayed = 3;
+}
